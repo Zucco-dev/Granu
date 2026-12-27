@@ -1,0 +1,2 @@
+{ "name": "granu", "version": "0.1.0", "private": true, "type": "module",
+  "scripts": { "montar": "node montar.mjs", "test": "node --test" } }
