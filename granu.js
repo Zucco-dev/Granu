@@ -193,6 +193,29 @@ function gastoAnterior(tx, mes, hoje) {
   return { parcial, mes: ant, ate, temDados: lista.length > 0, ...totais(lista.filter(t => t.data <= ate)) };
 }
 
+// Quanto dá para gastar por dia até o fim do mês. O gasto de hoje volta para a conta,
+// para o valor do dia não encolher a cada lançamento. Contas fixas ficam fora: já estão reservadas.
+function ritmoDiario(tx, livre, hoje) {
+  const mes = hoje.slice(0, 7), dias = diasNoMes(mes) - +hoje.slice(8) + 1;
+  const gastoHoje = tx.filter(t => t.tipo === 'gasto' && t.data === hoje && !t.contaId).reduce((a, t) => a + t.cents, 0);
+  const porDia = Math.max(0, Math.floor((livre + gastoHoje) / dias));
+  return { dias, gastoHoje, porDia, restaHoje: porDia - gastoHoje };
+}
+function resumoMes(tx, mes) {
+  const agora = totais(doMes(tx, mes)), listaAnt = doMes(tx, somaMes(mes, -1)), ant = totais(listaAnt);
+  const difs = listaAnt.length ? [...new Set([...Object.keys(agora.porCat), ...Object.keys(ant.porCat)])]
+    .map(cat => ({ cat, dif: (agora.porCat[cat] ?? 0) - (ant.porCat[cat] ?? 0) })).sort((a, b) => b.dif - a.dif) : [];
+  const maior = doMes(tx, mes).filter(t => t.tipo === 'gasto').sort((a, b) => b.cents - a.cents)[0] ?? null;
+  return { subiu: difs[0]?.dif > 0 ? difs[0] : null, caiu: difs.at(-1)?.dif < 0 ? difs.at(-1) : null, maior };
+}
+// Soma de uma busca em vários meses. Parcelas que ainda não chegaram ficam separadas.
+function somaBusca(lista, hoje) {
+  const ja = lista.filter(t => t.data <= hoje), t = totais(ja), meses = ja.filter(x => x.tipo === 'gasto').map(x => x.data.slice(0, 7)).sort();
+  let n = 0;
+  if (meses.length) { const [a, m] = meses[0].split('-').map(Number), [b, k] = hoje.split('-').map(Number); n = (b * 12 + k) - (a * 12 + m) + 1; }
+  return { ...t, futuro: totais(lista.filter(x => x.data > hoje)).gasto, meses: n, media: n ? Math.round(t.gasto / n) : 0 };
+}
+
 /* ---------- importação ---------- */
 function decodifica(buf) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
@@ -295,7 +318,7 @@ function validarEstado(e) {
   return { ...e, cats, metas, limites, atual: ids.has(e.atual) ? e.atual : e.espacos[0].id };
 }
 
-return { CATS, padraoDe, nomeCat, catsIniciais, catFixa, normal, reais, paraCampo, lerDinheiro, iso, diasNoMes, somaMes, diaNoMes, somaDias, dataValida, lerData, sugereCat, lerRapido, guardadoEm, guardadoNoMes, resumoMeta, lerGuardar, parcelar, doMes, totais, contasDoMes, gastoAnterior, decodifica, lerCSV, lerExtrato, prepararImportacao, gerarCSV, estadoInicial, validarEstado };
+return { CATS, padraoDe, nomeCat, catsIniciais, catFixa, normal, reais, paraCampo, lerDinheiro, iso, diasNoMes, somaMes, diaNoMes, somaDias, dataValida, lerData, sugereCat, lerRapido, guardadoEm, guardadoNoMes, resumoMeta, lerGuardar, parcelar, doMes, totais, contasDoMes, gastoAnterior, ritmoDiario, resumoMes, somaBusca, decodifica, lerCSV, lerExtrato, prepararImportacao, gerarCSV, estadoInicial, validarEstado };
 })();
 const { carregar, salvar, aoMudarEmOutraAba } = (() => {
 const { estadoInicial, validarEstado } = C;
@@ -325,7 +348,8 @@ const hoje = () => C.iso(new Date());
 
 let { estado, problema } = carregar();
 let mes = hoje().slice(0, 7);
-let filtro = { busca: '', cat: '' };
+const semFiltro = () => ({ busca: '', cat: '', tudo: false, ate: 200 });
+let filtro = semFiltro();
 let importacao = null, aoEnviar = null, desfazer = null, relogio;
 
 /* ---------- atalhos ---------- */
@@ -339,7 +363,7 @@ const espacoAtual = () => estado.espacos.find(s => s.id === estado.atual);
 const nomeMes = (m, f = { month: 'long', year: 'numeric' }) => { const [a, n] = m.split('-').map(Number); return new Date(a, n - 1, 1).toLocaleDateString('pt-BR', f); };
 const curto = m => nomeMes(m, { month: 'short' }).replace('.', '');
 const dataBr = d => d.split('-').reverse().join('/');
-const diaBr = d => { const [a, m, x] = d.split('-').map(Number); return d === hoje() ? 'Hoje' : d === C.somaDias(hoje(), -1) ? 'Ontem' : new Date(a, m - 1, x).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }); };
+const diaBr = d => { const [a, m, x] = d.split('-').map(Number); return d === hoje() ? 'Hoje' : d === C.somaDias(hoje(), -1) ? 'Ontem' : new Date(a, m - 1, x).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', ...(d.slice(0, 4) !== hoje().slice(0, 4) && { year: 'numeric' }) }); };
 const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 
 function avisar(texto, volta = null) {
@@ -369,6 +393,8 @@ const faixa = (texto, botoes) => `<div class="faixa"><p>${texto}</p><div>${botoe
 const faixas = () => {
   let s = '';
   if (espacoAtual().nome === 'Exemplo' && estado.espacos.length > 1) s += faixa('Estes são dados de exemplo, não os seus.', `<button class="bt" data-act="apagar-espaco" data-id="${esc(estado.atual)}">Apagar exemplo</button>`);
+  const ant = C.somaMes(hoje().slice(0, 7), -1);
+  if (mes === hoje().slice(0, 7) && +hoje().slice(8) <= 10 && estado.resumoVisto?.[estado.atual] !== ant && C.doMes(txs(), ant).length) s += faixa(`${esc(nomeMes(ant, { month: 'long' }).replace(/^./, c => c.toUpperCase()))} fechou. Veja como foi.`, '<button class="bt" data-act="ver-resumo">Ver resumo</button><button class="link" data-act="fechar-resumo">Agora não</button>');
   if (naWeb && !instalado() && !dispensou && (convite || ehApple)) s += faixa('Tenha o Granu na tela inicial, como um aplicativo.', '<button class="bt" data-act="instalar">Instalar</button><button class="link" data-act="sem-convite">Agora não</button>');
   return s;
 };
@@ -390,12 +416,27 @@ function graos(renda, gasto, reservado, guardado) {
   <ul class="legenda"><li><i class="ido"></i>Gasto</li><li><i class="res"></i>Contas a pagar</li>${p ? '<li><i class="gua"></i>Guardado</li>' : ''}<li><i class="livre"></i>Livre</li></ul></div>`;
 }
 
+const marcarResumo = () => { (estado.resumoVisto ??= {})[estado.atual] = C.somaMes(hoje().slice(0, 7), -1); salvar(estado); };
+function blocoResumo(todos) {
+  const r = C.resumoMes(todos, mes), ant = curto(C.somaMes(mes, -1)), l = [];
+  if (r.subiu) l.push(['O que mais subiu', nomeCat(r.subiu.cat), `+ ${C.reais(r.subiu.dif)} que ${ant}`]);
+  if (r.caiu) l.push(['O que mais caiu', nomeCat(r.caiu.cat), `− ${C.reais(-r.caiu.dif)} que ${ant}`]);
+  if (r.maior) l.push(['Maior gasto', r.maior.desc, `${C.reais(r.maior.cents)} em ${dataBr(r.maior.data).slice(0, 5)}`]);
+  return l.length ? `<section class="cartao resumo-mes"><h2>Como foi o mês</h2><dl>${l.map(([a, b, c]) => `<div><dt>${a}</dt><dd>${esc(b)}</dd><p>${c}</p></div>`).join('')}</dl></section>` : '';
+}
+function linhaDiaria(todos, livre) {
+  const r = C.ritmoDiario(todos, livre, hoje()), fim = C.diasNoMes(mes);
+  if (!r.porDia) return `<p class="diario">Sem folga até o dia ${fim}. O que entrou no mês já está comprometido.</p>`;
+  const h = !r.gastoHoje ? 'Hoje você ainda não gastou.' : r.restaHoje >= 0 ? `Hoje já foram ${C.reais(r.gastoHoje)}, ainda cabem ${C.reais(r.restaHoje)}.` : `Hoje já foram ${C.reais(r.gastoHoje)}, ${C.reais(-r.restaHoje)} acima do dia.`;
+  return `<p class="diario"><b>${C.reais(r.porDia)} por dia</b> até o dia ${fim}. ${h}</p>`;
+}
 function telaMes() {
   const todos = txs(), lista = C.doMes(todos, mes), t = C.totais(lista), h = hoje();
   const cs = C.contasDoMes(contas(), todos, mes, h), abertas = cs.filter(c => !c.pago);
   const reservado = abertas.reduce((a, c) => a + c.cents, 0), ms = metas(), guardado = C.guardadoNoMes(ms, mes), livre = t.renda - t.gasto - reservado - guardado;
   if (!todos.length && !contas().length && !ms.length) return navMes() + `<section class="cartao vazio"><h2>Comece pelo último gasto que você lembra</h2><p>Escreva como falaria: <b>45 mercado</b>, <b>uber 23,50 ontem</b>, <b>tênis 300 em 3x</b> ou <b>+3200 salário</b>. O Granu entende o valor, a data e a categoria.</p><div class="acoes"><button class="bt" data-act="exemplo">Ver com dados de exemplo</button><button class="bt" data-act="importar">Importar extrato</button></div></section>`;
 
+  const passado = mes < h.slice(0, 7);
   const descontos = [reservado && `${C.reais(reservado)} em contas a pagar`, guardado > 0 && `${C.reais(guardado)} guardados`].filter(Boolean);
   const ant = C.gastoAnterior(todos, mes, h), dif = t.gasto - ant.gasto;
   const comp = !ant.temDados ? `Sem dados de ${curto(ant.mes)} para comparar`
@@ -406,12 +447,13 @@ function telaMes() {
 
   return navMes() + `
   <section class="mes-heroi">
-    <div><p class="rotulo">${t.renda ? (livre >= 0 ? 'Livre neste mês' : 'Falta neste mês') : 'Gasto neste mês'}</p>
+    <div><p class="rotulo">${t.renda ? (passado ? (livre >= 0 ? 'Sobrou neste mês' : 'Faltou neste mês') : livre >= 0 ? 'Livre neste mês' : 'Falta neste mês') : 'Gasto neste mês'}</p>
       <p class="numerao">${C.reais(t.renda ? Math.abs(livre) : t.gasto)}</p>
-      <p class="sub">${t.renda ? (descontos.length ? `Já descontando ${descontos.join(' e ')}` : 'Entradas menos gastos') : 'Anote sua renda, como “+3200 salário”, para ver quanto sobra'}</p></div>
+      <p class="sub">${t.renda ? (descontos.length ? `Já descontando ${descontos.join(' e ')}` : 'Entradas menos gastos') : 'Anote sua renda, como “+3200 salário”, para ver quanto sobra'}</p>${t.renda && mes === h.slice(0, 7) ? linhaDiaria(todos, livre) : ''}</div>
     ${t.renda ? graos(t.renda, t.gasto, reservado, guardado) : ''}
   </section>
   <dl class="tres"><div><dt>Entrou</dt><dd>${C.reais(t.renda)}</dd></div><div><dt>Saiu</dt><dd>${C.reais(t.gasto)}</dd><p>${comp}</p></div><div><dt>Contas a pagar</dt><dd>${C.reais(reservado)}</dd><p>${abertas.length ? plural(abertas.length, 'conta em aberto', 'contas em aberto') : 'Nada em aberto'}</p></div></dl>
+  ${passado ? blocoResumo(todos) : ''}
   <div class="duas">
     <section class="cartao"><h2>Para onde foi</h2>${cats.length ? `<ul class="barras">${cats.map(([k, v]) => {
       const passou = lim[k] && v > lim[k];
@@ -426,18 +468,19 @@ function telaMes() {
 
 const linhaTx = t => `<li><button class="linha" data-act="editar" data-id="${esc(t.id)}"><span><b>${esc(t.desc)}</b><small>${esc(nomeCat(t.cat))}${t.parcelas ? ` · ${t.parcela}/${t.parcelas}` : ''}</small></span><span class="valor ${t.tipo}">${t.tipo === 'renda' ? '+' : '−'} ${C.reais(t.cents)}</span></button></li>`;
 function telaLancamentos() {
-  const doMes = C.doMes(txs(), mes), usadas = new Set(doMes.map(t => t.cat));
+  const usadas = new Set((filtro.tudo ? txs() : C.doMes(txs(), mes)).map(t => t.cat));
   if (filtro.cat) usadas.add(filtro.cat);
-  return navMes() + `<div class="filtros"><label><span class="so-leitor">Buscar</span><input id="busca" type="search" placeholder="Buscar neste mês" value="${esc(filtro.busca)}"></label>
+  return (filtro.tudo ? '<div class="nav-mes"><h1>Todos os meses</h1></div>' : navMes()) + `<div class="filtros"><label><span class="so-leitor">Buscar</span><input id="busca" type="search" placeholder="Buscar" value="${esc(filtro.busca)}"></label>
+  <label><span class="so-leitor">Período</span><select id="filtro-periodo"><option value="">Só este mês</option><option value="1" ${filtro.tudo ? 'selected' : ''}>Todos os meses</option></select></label>
   <label><span class="so-leitor">Categoria</span><select id="filtro-cat"><option value="">Todas as categorias</option>${estado.cats.filter(c => usadas.has(c.id)).map(c => `<option value="${esc(c.id)}" ${filtro.cat === c.id ? 'selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label><button class="bt" data-act="importar">Importar extrato</button></div><div id="lista">${listaTx()}</div>`;
 }
 function listaTx() {
-  const q = C.normal(filtro.busca);
-  const l = C.doMes(txs(), mes).map((t, i) => [t, i]).filter(([t]) => (!filtro.cat || t.cat === filtro.cat) && (!q || C.normal(t.desc).includes(q)))
-    .sort(([a, i], [b, j]) => b.data.localeCompare(a.data) || j - i).map(x => x[0]);
-  if (!l.length) return `<section class="cartao vazio"><p>${q || filtro.cat ? 'Nada encontrado com esse filtro.' : 'Nenhum lançamento neste mês.'}</p>${q || filtro.cat ? '<button class="bt" data-act="limpar-filtro">Limpar filtro</button>' : ''}</section>`;
-  const t = C.totais(l), dias = Map.groupBy ? Map.groupBy(l, x => x.data) : l.reduce((m, x) => m.set(x.data, [...(m.get(x.data) ?? []), x]), new Map());
-  return `<p class="resumo">${plural(l.length, 'lançamento', 'lançamentos')} · saiu ${C.reais(t.gasto)}${t.renda ? ` · entrou ${C.reais(t.renda)}` : ''}</p>` + [...dias].map(([d, xs]) => `<section class="dia"><h2>${esc(diaBr(d))}</h2><ul class="cartao lista">${xs.map(linhaTx).join('')}</ul></section>`).join('');
+  const q = C.normal(filtro.busca), h = hoje();
+  const l = (filtro.tudo ? txs() : C.doMes(txs(), mes)).map((t, i) => [t, i]).filter(([t]) => (!filtro.cat || t.cat === filtro.cat) && (!q || C.normal(t.desc).includes(q)))
+    .sort(([a, i], [b, j]) => (filtro.tudo ? (a.data > h) - (b.data > h) : 0) || (filtro.tudo && a.data > h ? a.data.localeCompare(b.data) : b.data.localeCompare(a.data)) || j - i).map(x => x[0]); // parcelas futuras vão para o fim
+  if (!l.length) return `<section class="cartao vazio"><p>${q || filtro.cat ? 'Nada encontrado com esse filtro.' : filtro.tudo ? 'Nenhum lançamento ainda.' : 'Nenhum lançamento neste mês.'}</p>${(q || filtro.cat) && !filtro.tudo ? '<button class="bt forte" data-act="buscar-tudo">Buscar em todos os meses</button> ' : ''}${q || filtro.cat ? '<button class="bt" data-act="limpar-filtro">Limpar filtro</button>' : ''}</section>`;
+  const t = filtro.tudo ? C.somaBusca(l, hoje()) : C.totais(l), mostra = l.slice(0, filtro.ate), dias = Map.groupBy ? Map.groupBy(mostra, x => x.data) : mostra.reduce((m, x) => m.set(x.data, [...(m.get(x.data) ?? []), x]), new Map());
+  return `<p class="resumo">${plural(l.length, 'lançamento', 'lançamentos')} · saiu ${C.reais(t.gasto)}${t.renda ? ` · entrou ${C.reais(t.renda)}` : ''}${t.meses > 1 ? ` · média de ${C.reais(t.media)} por mês em ${t.meses} meses` : ''}${t.futuro ? ` · ainda vêm ${C.reais(t.futuro)}` : ''}</p>` + [...dias].map(([d, xs]) => `<section class="dia"><h2>${esc(diaBr(d))}</h2><ul class="cartao lista">${xs.map(linhaTx).join('')}</ul></section>`).join('') + (l.length > filtro.ate ? '<button class="bt" data-act="mostrar-mais">Mostrar mais</button>' : '');
 }
 
 const ESTADOS = { paga: '✓ Paga', atrasada: '! Atrasada', perto: '◷ Vence logo', aberta: 'Em aberto' };
@@ -640,8 +683,12 @@ const A = {
   mes: d => { mes = C.somaMes(mes, +d.n); desenhar(); },
   'mes-hoje': () => { mes = hoje().slice(0, 7); desenhar(); },
   'ir-mes': d => { mes = d.mes; desenhar(); },
-  'ver-cat': d => { filtro = { busca: '', cat: d.cat }; location.hash = 'lancamentos'; },
-  'limpar-filtro': () => { filtro = { busca: '', cat: '' }; desenhar(); },
+  'ver-cat': d => { filtro = { ...semFiltro(), cat: d.cat }; location.hash = 'lancamentos'; },
+  'limpar-filtro': () => { filtro = semFiltro(); desenhar(); },
+  'buscar-tudo': () => { filtro.tudo = true; desenhar(); $('#busca').focus(); },
+  'mostrar-mais': () => { filtro.ate += 200; $('#lista').innerHTML = listaTx(); },
+  'ver-resumo': () => { marcarResumo(); mes = C.somaMes(hoje().slice(0, 7), -1); desenhar(); },
+  'fechar-resumo': () => { marcarResumo(); desenhar(); },
   novo: () => { const r = ler($('#texto').value); janelaTx(r ?? { tipo: 'gasto', cents: 0, desc: $('#texto').value.trim(), cat: 'outros', data: hoje(), parcelas: 1 }, true); },
   editar: d => janelaTx(estado.tx.find(t => t.id === d.id), false),
   apagar: d => { fechar(); mudar(() => { estado.tx = estado.tx.filter(t => t.id !== d.id); }, 'Lançamento apagado.'); },
@@ -709,9 +756,10 @@ function limparRapido() { $('#texto').value = ''; previa(); }
 $('#texto').addEventListener('input', previa);
 $('#rapido').addEventListener('submit', e => { e.preventDefault(); const g = C.lerGuardar($('#texto').value, hoje(), metas()); if (g) { if (g.cents && g.meta && aportar(g.meta, g.cents, g.data)) limparRapido(); else previa(); $('#texto').focus(); return; } const r = ler($('#texto').value); if (!r) { previa(); $('#texto').focus(); if (!$('#texto').value.trim()) $('#previa').textContent = 'Escreva o valor e o que foi. Exemplo: 45 mercado'; return; } if (anotar(r)) limparRapido(); $('#texto').focus(); });
 
-$('#espaco').addEventListener('change', e => { if (e.target.value === '+') { desenhar(); janelaEspaco(null); return; } const v = e.target.value; filtro = { busca: '', cat: '' }; mudar(() => { estado.atual = v; }); previa(); });
+$('#espaco').addEventListener('change', e => { if (e.target.value === '+') { desenhar(); janelaEspaco(null); return; } const v = e.target.value; filtro = semFiltro(); mudar(() => { estado.atual = v; }); previa(); });
 $('#tela').addEventListener('input', e => { if (e.target.id === 'busca') { filtro.busca = e.target.value; $('#lista').innerHTML = listaTx(); } });
 $('#tela').addEventListener('change', e => {
+  if (e.target.id === 'filtro-periodo') { filtro.tudo = !!e.target.value; filtro.ate = 200; desenhar(); }
   if (e.target.id === 'filtro-cat') { filtro.cat = e.target.value; $('#lista').innerHTML = listaTx(); }
   const k = e.target.dataset.lim;
   if (k) {

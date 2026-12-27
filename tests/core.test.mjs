@@ -102,3 +102,25 @@ test('dados da versão anterior continuam abrindo', () => {
   const e = c.validarEstado(antigo);
   assert.equal(e.cats.length, c.CATS.length); assert.deepEqual(e.metas, []);
 });
+
+test('valor por dia', () => {
+  const g = (cents, extra = {}) => ({ tipo: 'gasto', cat: 'x', cents, data: H, ...extra });
+  assert.deepEqual(c.ritmoDiario([], 50000, H), { dias: 5, gastoHoje: 0, porDia: 10000, restaHoje: 10000 });
+  assert.deepEqual(c.ritmoDiario([g(3000)], 47000, H), { dias: 5, gastoHoje: 3000, porDia: 10000, restaHoje: 7000 });
+  assert.equal(c.ritmoDiario([g(3000, { contaId: 'a' })], 50000, H).gastoHoje, 0);
+  assert.equal(c.ritmoDiario([], -100, H).porDia, 0);
+  assert.equal(c.ritmoDiario([], 900, '2026-12-31').dias, 1);
+});
+test('resumo do mês', () => {
+  const g = (cat, cents, data) => ({ tipo: 'gasto', cat, cents, data, desc: cat });
+  const tx = [g('a', 100, '2026-10-01'), g('b', 500, '2026-10-02'), g('a', 400, '2026-11-01'), g('b', 200, '2026-11-02')];
+  const r = c.resumoMes(tx, '2026-11');
+  assert.deepEqual([r.subiu, r.caiu, r.maior.cents], [{ cat: 'a', dif: 300 }, { cat: 'b', dif: -300 }, 400]);
+  assert.deepEqual([c.resumoMes(tx, '2026-10').subiu, c.resumoMes([], '2026-10').maior], [null, null]);
+});
+test('soma da busca separa o que ainda vem', () => {
+  const g = (cents, data) => ({ tipo: 'gasto', cat: 'a', cents, data });
+  const s = c.somaBusca([g(1000, '2026-10-05'), g(2000, H), g(700, '2027-01-05')], H);
+  assert.deepEqual([s.gasto, s.futuro, s.meses, s.media], [3000, 700, 3, 1000]);
+  assert.equal(c.somaBusca([], H).media, 0);
+});

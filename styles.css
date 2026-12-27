@@ -61,3 +61,8 @@ dialog { border: 0; border-radius: 18px; background: var(--papel); color: var(--
 h3 { font-size: .95rem; margin: 1rem 0 .5rem; } .fichas { display: flex; flex-wrap: wrap; gap: .5rem; } .fichas .mini { white-space: normal; overflow-wrap: anywhere; } .oculta { color: var(--fraca); border-style: dashed; }
 .metas { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 1rem; align-items: start; } .meta-topo { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } .meta-topo h2 { margin: 0; overflow-wrap: anywhere; } .meta-valor { margin: .25rem 0 .6rem; } .meta-valor b { font-size: 1.4rem; } .meta-nota { margin-top: .6rem; font-weight: 600; } .meta-nota.pronta { color: var(--bom); } .meta-nota.vencida { color: var(--ruim); } .meta-nota + p { color: var(--fraca); } details { margin-top: 1rem; } summary { cursor: pointer; font-weight: 600; min-height: 44px; display: list-item; padding: .6rem 0; }
 @media (max-width: 760px) { .topo { gap: .5rem; } .espaco { margin-left: auto; } .engrenagem { margin-left: 0; } }
+
+/* Esconde o selo "Powered by Netlify" que a Netlify coloca no plano grátis */
+#nl-badge-frame { display: none !important; }
+.diario { margin-top: .9rem; padding-top: .9rem; border-top: 1px solid #ffffff2e; } .diario b { color: var(--milho); }
+.resumo-mes { margin-bottom: 1rem; } .resumo-mes dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; } .resumo-mes dt, .resumo-mes p { color: var(--fraca); font-size: .92rem; } .resumo-mes dd { font-weight: 650; font-size: 1.1rem; overflow-wrap: anywhere; }

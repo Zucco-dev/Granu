@@ -189,6 +189,29 @@ export function gastoAnterior(tx, mes, hoje) {
   return { parcial, mes: ant, ate, temDados: lista.length > 0, ...totais(lista.filter(t => t.data <= ate)) };
 }
 
+// Quanto dá para gastar por dia até o fim do mês. O gasto de hoje volta para a conta,
+// para o valor do dia não encolher a cada lançamento. Contas fixas ficam fora: já estão reservadas.
+export function ritmoDiario(tx, livre, hoje) {
+  const mes = hoje.slice(0, 7), dias = diasNoMes(mes) - +hoje.slice(8) + 1;
+  const gastoHoje = tx.filter(t => t.tipo === 'gasto' && t.data === hoje && !t.contaId).reduce((a, t) => a + t.cents, 0);
+  const porDia = Math.max(0, Math.floor((livre + gastoHoje) / dias));
+  return { dias, gastoHoje, porDia, restaHoje: porDia - gastoHoje };
+}
+export function resumoMes(tx, mes) {
+  const agora = totais(doMes(tx, mes)), listaAnt = doMes(tx, somaMes(mes, -1)), ant = totais(listaAnt);
+  const difs = listaAnt.length ? [...new Set([...Object.keys(agora.porCat), ...Object.keys(ant.porCat)])]
+    .map(cat => ({ cat, dif: (agora.porCat[cat] ?? 0) - (ant.porCat[cat] ?? 0) })).sort((a, b) => b.dif - a.dif) : [];
+  const maior = doMes(tx, mes).filter(t => t.tipo === 'gasto').sort((a, b) => b.cents - a.cents)[0] ?? null;
+  return { subiu: difs[0]?.dif > 0 ? difs[0] : null, caiu: difs.at(-1)?.dif < 0 ? difs.at(-1) : null, maior };
+}
+// Soma de uma busca em vários meses. Parcelas que ainda não chegaram ficam separadas.
+export function somaBusca(lista, hoje) {
+  const ja = lista.filter(t => t.data <= hoje), t = totais(ja), meses = ja.filter(x => x.tipo === 'gasto').map(x => x.data.slice(0, 7)).sort();
+  let n = 0;
+  if (meses.length) { const [a, m] = meses[0].split('-').map(Number), [b, k] = hoje.split('-').map(Number); n = (b * 12 + k) - (a * 12 + m) + 1; }
+  return { ...t, futuro: totais(lista.filter(x => x.data > hoje)).gasto, meses: n, media: n ? Math.round(t.gasto / n) : 0 };
+}
+
 /* ---------- importação ---------- */
 export function decodifica(buf) {
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); }
